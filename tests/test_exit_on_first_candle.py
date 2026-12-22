@@ -97,3 +97,39 @@ def test_only_a_resting_stop_loss_being_resized_is_not_waited_on(backtest, resti
     assert LongFlatStrategy._busy(strat) is busy
     strat.decisions["S1"]["intent"] = "exit"  # any other order being changed still holds the decision
     assert LongFlatStrategy._busy(strat) is True
+
+
+@pytest.mark.parametrize("side", ["long", "short"])
+@pytest.mark.parametrize("how", ["exit rule", "time stop"])
+def test_an_exit_on_a_candle_the_trail_moves_the_stop_fills_on_it(instrument, monkeypatch, side, how):
+    """Advisor 22 Dec (#374, option 1): a ratcheting trail re-prices the resting stop each candle, just before the
+    decision; that move, while the venue held it, held an exit decided on the same candle back by one. A full fill
+    (deep volume), prices trending the side's way so the trail moves on every candle: the exit fills on its candle, and
+    no stop is left behind."""
+    moved = []
+    modify = LongFlatStrategy.modify_order
+
+    def watched(self, coid, *a, **k):
+        if self.decisions.get(str(coid), {}).get("intent") == "stop_loss":
+            moved.append(self.clock.utc_now())
+        return modify(self, coid, *a, **k)
+
+    monkeypatch.setattr(LongFlatStrategy, "modify_order", watched)
+    n = 6 * 30
+    idx = pd.date_range("2024-01-01 04:00", periods=n, freq="4h", tz="UTC")
+    c = 100 * (1 + (0.002 if side == "long" else -0.002)) ** np.arange(n)  # a steady trend: the trail ratchets
+    bars = pd.DataFrame({"open": c, "high": c * 1.001, "low": c * 0.999, "close": c, "volume": 1e9}, index=idx)
+    defn = _definition(side, how)
+    sign = "sub" if side == "long" else "add"
+    defn["exits"][side]["trail"] = {"level": {sign: ["close", 3]}, "ratchet": True}
+    params = {**to_params(defn), "market": "perp", "allow_short": side == "short"}
+    res = run_backtest("rules", bars, instrument, params=params, bar_minutes=240, half_spread=0)
+    assert not res.handler_errors
+    trips = _trips(res)
+    assert len(trips) >= 20
+    assert any(t.hour == 4 for t in moved)  # the trail moved the stop on the exit's own candle
+    for opened, closed in trips:
+        assert opened.hour == 0 and closed - opened == pd.Timedelta(hours=4), (opened, closed)
+    assert {res.decisions[o]["intent"] for o in res.fills.index} == {"entry", "exit"}
+    flat = res.exposure[[t for t in res.exposure.index if t.hour not in (0, 4)]]
+    assert (flat.abs() < 1e-12).all()
