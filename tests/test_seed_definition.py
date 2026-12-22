@@ -1,0 +1,182 @@
+"""A sleeve file can seed a committed rule-builder definition by its key, pinned by its content hash, and a multi-asset
+Strategy (its assets and universe date), stopped for the PM to start (HoE, 22 Dec: V5's paper start goes through the
+seed). Figures are synthetic."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from sleeve_fund.paper.config import definition_params, load_sleeve
+from sleeve_fund.store import Store
+from sleeve_fund.strategies.definitions import (
+    definition_hash,
+    load_definition_file,
+    to_params,
+)
+from sleeve_fund.supervisor import seed
+
+KEY = "variants/qr01b_trend_multispeed_lo_v5_adx"
+DEFN = load_definition_file(f"configs/definitions/{KEY}.toml")
+HASH = definition_hash(DEFN)
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    monkeypatch.setenv("SLEEVE_LOCK_DIR", str(tmp_path / "locks"))
+    return Store(f"sqlite:///{tmp_path}/seed.db")
+
+
+def _fund(store):
+    at = datetime.now(UTC) - timedelta(minutes=5)
+    store.settle_flow(store.fund_flow("deposit", 100_000, actor="pm", reason="test", rebase=True, now=at), at)
+
+
+def _file(tmp_path, *, key=KEY, pinned=HASH, assets='["BTC/USDT", "ETH/USDT"]', extra="",
+          size="own_capital = 1234.0"):
+    path = tmp_path / "v.toml"
+    path.write_text(f"""
+[sleeve]
+name = "v-test"
+definition = "{key}"
+definition_hash = "{pinned}"
+instrument = "BTC/USDT"
+{f"assets = {assets}" if assets else ""}
+universe_date = "2026-10-30"
+venue = "binance"
+bar_spec = "4-HOUR-LAST-INTERNAL"
+starting_balance = 0
+risk_profile = "aggressive"
+start = false
+
+[params]
+market = "perp"
+{size}
+{extra}
+""")
+    return str(path)
+
+
+def test_a_definition_by_key_loads_as_the_form_copies_it_in(tmp_path):
+    cfg = load_sleeve(_file(tmp_path))
+    assert cfg.strategy == "rules" and cfg.instrument == "BTC/USDT" and cfg.bar_spec == "4-HOUR-LAST-INTERNAL"
+    assert cfg.params == {**to_params(DEFN, "binance"), "market": "perp", "own_capital": 1234.0}
+    assert "allow_short" not in cfg.params  # long only: no short side
+    assert definition_params(KEY, HASH, "binance")["definition_hash"] == cfg.params["definition_hash"]
+
+
+@pytest.mark.parametrize("key, pinned, words", [
+    (KEY, "0" * 16, "not the pinned"),
+    ("variants/no_such_definition", HASH, "no committed definition"),
+    ("../../sleeve_fund/x", HASH, "no committed definition"),
+])
+def test_a_definition_that_moved_or_isnt_committed_is_refused(tmp_path, key, pinned, words):
+    with pytest.raises(ValueError, match=words):
+        load_sleeve(_file(tmp_path, key=key, pinned=pinned))
+
+
+def test_params_never_change_the_definitions_own_settings(tmp_path):
+    with pytest.raises(ValueError, match="can't change the definition's own settings: definition_hash"):
+        load_sleeve(_file(tmp_path, extra='definition_hash = "x"'))
+
+
+def test_a_multi_asset_definition_seeds_stopped_with_its_legs_and_size(tmp_path, store):
+    _fund(store)
+    assert seed(store, [_file(tmp_path)]) == ["v-test"]
+    assert seed(store, [_file(tmp_path)]) == []  # never twice
+    rows = {s.name: s for s in store.sleeves()}
+    assert sorted(rows) == ["v-test", "v-test~ETH"]
+    assert rows["v-test"].instrument == "BTC/USDT" and rows["v-test~ETH"].instrument == "ETH/USDT"
+    for s in rows.values():
+        assert s.desired_state == "stopped" and s.strategy == "rules" and s.bar_spec == "4-HOUR-LAST-INTERNAL"
+        assert s.params["own_capital"] == 1234.0 and s.params["market"] == "perp"
+        assert s.params["definition_hash"] == to_params(DEFN, "binance")["definition_hash"]
+        assert s.params["assets"] == ["BTC/USDT", "ETH/USDT"] and float(s.starting_balance) == 0
+
+
+def test_before_the_fund_holds_the_cash_it_is_skipped_with_the_reason_and_seeded_later(tmp_path, store):
+    assert seed(store, [_file(tmp_path)]) == []
+    assert store.sleeves() == [] or all(s.name != "v-test" for s in store.sleeves())
+    assert any(e["kind"] == "seed_refused" and "fund holds the cash" in e["message"] for e in store.events("v-test"))
+    _fund(store)
+    assert seed(store, [_file(tmp_path)]) == ["v-test"]
+
+
+def test_the_assets_start_with_the_instrument(tmp_path, store):
+    _fund(store)
+    with pytest.raises(ValueError, match="assets start with the instrument"):
+        seed(store, [_file(tmp_path, assets='["ETH/USDT", "BTC/USDT"]')])
+
+
+def _own(store):
+    return {s.name: s.params.get("own_capital") for s in store.sleeves()}
+
+
+def test_a_share_of_the_fund_is_sized_once_when_first_seeded_and_never_again(tmp_path, store, monkeypatch, capfd):
+    from decimal import Decimal
+
+    from sleeve_fund import supervisor
+
+    _fund(store)
+    monkeypatch.setattr(supervisor, "fund_equity", lambda st: Decimal(50000))
+    path = _file(tmp_path, size="own_capital_share = 0.173")
+    assert seed(store, [path]) == ["v-test"]
+    assert _own(store) == {"v-test": 8650.0, "v-test~ETH": 8650.0}
+    assert all("own_capital_share" not in s.params for s in store.sleeves())
+    monkeypatch.setattr(supervisor, "fund_equity", lambda st: Decimal(90000))  # the fund moved: a later deploy
+    assert seed(store, [path]) == []
+    assert _own(store) == {"v-test": 8650.0, "v-test~ETH": 8650.0}
+    out = capfd.readouterr()
+    assert "8650" not in out.out + out.err  # the amount is in the database only
+    assert not any("8650" in d["reason"] for d in store.decisions("v-test", limit=50))
+
+
+@pytest.mark.parametrize("size, equity, words", [
+    ("own_capital_share = 0.173\nown_capital = 100.0", "50000", "both set"),
+    ("own_capital_share = 0", "50000", "above 0 and at most 1"),
+    ("own_capital_share = 1.5", "50000", "above 0 and at most 1"),
+    ("own_capital_share = 0.173", "0", "isn't above 0"),
+    ("own_capital_share = 0.173", None, "can't be read"),
+])
+def test_a_share_that_cant_be_sized_is_refused_and_nothing_is_seeded(tmp_path, store, monkeypatch, size, equity, words):
+    from decimal import Decimal
+
+    from sleeve_fund import supervisor
+
+    def read(st):
+        if equity is None:
+            raise RuntimeError("no mark")
+        return Decimal(equity)
+
+    _fund(store)
+    monkeypatch.setattr(supervisor, "fund_equity", read)
+    assert seed(store, [_file(tmp_path, size=size)]) == []
+    assert all(s.name != "v-test" for s in store.sleeves())
+    assert any(e["kind"] == "seed_refused" and words in e["message"] for e in store.events("v-test"))
+
+
+V5 = "configs/sleeves/v5_lo_adx_paper.toml"
+
+
+def test_v5s_paper_file_seeds_stopped_on_btc_and_eth_sized_from_its_share(store, monkeypatch):
+    """HoE 22 Dec: V5 through the seed path: its committed definition, one Strategy on BTC and ETH perpetuals (no SOL),
+    4-hour bars from minutes, each leg at 0.173 of the fund, stopped, with no capital of its own."""
+    from decimal import Decimal
+
+    from sleeve_fund import supervisor
+
+    cfg = load_sleeve(V5)
+    assert cfg.params["definition_hash"] == to_params(DEFN, "binance")["definition_hash"]
+    assert cfg.params["own_capital_share"] == 0.173 and "own_capital" not in cfg.params
+    _fund(store)
+    monkeypatch.setattr(supervisor, "fund_equity", lambda st: Decimal("20000"))
+    assert seed(store, [V5]) == ["v5-lo-adx-paper"]
+    rows = {s.name: s for s in store.sleeves()}
+    assert sorted(rows) == ["v5-lo-adx-paper", "v5-lo-adx-paper~ETH"]
+    assert [rows[n].instrument for n in sorted(rows)] == ["BTC/USDT", "ETH/USDT"]
+    for s in rows.values():
+        assert (s.desired_state, s.strategy, s.bar_spec) == ("stopped", "rules", "4-HOUR-LAST-INTERNAL")
+        assert s.params["market"] == "perp" and not s.params.get("allow_short")
+        assert s.params["own_capital"] == 3460.0 and float(s.starting_balance) == 0
+        assert "SOL/USDT" not in s.params["assets"]
