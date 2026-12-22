@@ -208,7 +208,9 @@ def test_a_refusal_at_any_step_is_skipped_and_the_supervisor_still_comes_up(tmp_
     monkeypatch.setattr(supervisor, "Store", lambda **k: store)
 
     assert not supervisor.main(["seed", str(bad), str(good)])
-    assert "v-test" in capfd.readouterr().out
+    out = capfd.readouterr()
+    assert "v-test" in out.out
+    assert "98765" not in out.out + out.err
     names = {s.name for s in store.sleeves()}
     assert "v-test" in names
     assert not any(n.startswith("v-bad") for n in names)
