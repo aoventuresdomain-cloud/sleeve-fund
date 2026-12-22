@@ -131,7 +131,10 @@ SHARED = {**{k: v for k, v in BASE.items() if k != "short"},
 
 
 @pytest.mark.parametrize("defn, params, want", [
-    (SHARED, {}, (122, "4c9caef668e53419")),
+    # #374 (Advisor 22 Dec, option 1): was (122, 4c9caef668e53419). The trail re-prices the resting stop each candle, and
+    # that move held the 90-minute time stop of the trade entered 2025-10-04 03:03 back a candle (04:34); it now fills
+    # at 04:33. Every later fill keeps its time, intent and side; only sizes and prices drift with the earlier exit.
+    (SHARED, {}, (122, "31540f537e9b598c")),
     # FEE-LIVE 6a (HoE TEC): the perp taker 0.05% -> 0.055% only. At 0.05% this digest is still 8365dd00a2b62c2d; at
     # 0.055% the same 107 fills keep their times, intents, sides and triggers, sized smaller for the fee (and the
     # quantity-weighted fill price moving under 3e-7).
