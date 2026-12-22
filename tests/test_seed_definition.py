@@ -96,12 +96,16 @@ def test_a_multi_asset_definition_seeds_stopped_with_its_legs_and_size(tmp_path,
         assert s.params["assets"] == ["BTC/USDT", "ETH/USDT"] and float(s.starting_balance) == 0
 
 
-def test_before_the_fund_holds_the_cash_it_is_skipped_with_the_reason_and_seeded_later(tmp_path, store):
-    assert seed(store, [_file(tmp_path)]) == []
-    assert store.sleeves() == [] or all(s.name != "v-test" for s in store.sleeves())
-    assert any(e["kind"] == "seed_refused" and "fund holds the cash" in e["message"] for e in store.events("v-test"))
+@pytest.mark.parametrize("assets, size", [('["BTC/USDT", "ETH/USDT"]', "own_capital = 1234.0"),
+                                         ("", "own_capital_share = 0.1")])
+def test_before_the_fund_holds_the_cash_it_waits_with_a_warning_and_is_seeded_later(tmp_path, store, assets, size):
+    """A wait, not a fault: a warning, never an error event (the stack check fails on any error, #376 CI)."""
+    assert seed(store, [_file(tmp_path, assets=assets, size=size)]) == []
+    assert all(s.name != "v-test" for s in store.sleeves())
+    assert [(e["level"], e["kind"]) for e in store.events("v-test")] == [("warning", "seed_waiting")]
+    assert "fund holds the cash" in store.events("v-test")[0]["message"]
     _fund(store)
-    assert seed(store, [_file(tmp_path)]) == ["v-test"]
+    assert seed(store, [_file(tmp_path, assets=assets, size=size)]) == ["v-test"]
 
 
 @pytest.mark.parametrize("bad, words", [

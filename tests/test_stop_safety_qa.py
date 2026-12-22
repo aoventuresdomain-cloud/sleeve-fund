@@ -37,6 +37,7 @@ risk; R-S9: rsi_pullback's % stop fills intrabar). They are marked as such.
 import glob
 import math
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -196,7 +197,10 @@ def test_the_shipped_stopless_2x_perp_configs_seed_but_are_refused_at_start(stor
 
     paths = sorted(glob.glob(str(REPO / "configs" / "sleeves" / "*.toml")))
     added = seed(store, paths)  # must not raise: the files are left as they are
-    assert len(added) == len(paths)
+    # A file made only inside the fund (multi-asset, or sized as a share of it) waits for the re-base deposit (#376).
+    waiting = [p for p in paths if re.search(r"^(assets|own_capital_share)\s*=", Path(p).read_text(), re.MULTILINE)]
+    assert len(added) == len(paths) - len(waiting)
+    assert all(not s.name.startswith("v5-") for s in store.sleeves()) and len(waiting) == 1
     perp_2x = {s.name for s in store.sleeves()
                if s.params.get("market") == "perp" and LEVERAGE[s.risk_profile] > 1
                and not any(s.params.get(k) for k in ("stop_loss", "stop_atr", "stop_swing_bars"))}

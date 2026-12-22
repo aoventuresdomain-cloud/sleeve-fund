@@ -1,4 +1,5 @@
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -43,7 +44,11 @@ def test_shipped_sleeves_build_in_sandbox(path, monkeypatch):
     for k in list(__import__("os").environ):
         if k.upper().startswith("KRAKEN_"):
             monkeypatch.delenv(k)
-    node = build_node(load_sleeve(path), log_level="ERROR", asset_fetch=dict)
+    cfg = load_sleeve(path)
+    if "own_capital_share" in cfg.params:  # the seed turns the share into an amount once; a node runs off that row
+        params = {k: v for k, v in cfg.params.items() if k != "own_capital_share"}
+        cfg = replace(cfg, params={**params, "own_capital": 1000.0})
+    node = build_node(cfg, log_level="ERROR", asset_fetch=dict)
     try:
         assert node.environment == Environment.SANDBOX
     finally:

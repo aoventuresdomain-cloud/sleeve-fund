@@ -1471,6 +1471,13 @@ def seed(store: Store, paths: list[str]) -> list[str]:
             table = tomllib.load(fh).get("sleeve", {})
         start = table.get("start", True)
         state = "running" if start else "stopped"
+        if (table.get("assets") or "own_capital_share" in cfg.params) and bridge_start(store) is None:
+            # Made only inside the fund (a multi-asset Strategy, or one sized as a share of it): until the PM's re-base
+            # deposit has moved the cash into the fund there is nothing to make it from. That is a wait, not a fault, so
+            # it is a warning, and the next seed after the re-base makes it.
+            store.event(cfg.name, "warning", "seed_waiting",
+                        f"not seeded from {path} yet: it is made once the fund holds the cash")
+            continue
         if "own_capital_share" in cfg.params:
             # A share of the fund, resolved once, here, when the Strategy is first made (a later seed skips it above, so
             # never re-sizes it): the amount goes into the database only, never a log or a committed file (HoE, 22 Dec).
