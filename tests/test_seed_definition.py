@@ -176,3 +176,40 @@ def test_v5_is_margined_at_2x_for_1x_exposure():
     p = profile(cfg.risk_profile)
     assert cfg.risk_profile == "aggressive"
     assert leverage_cap(p, cfg.params) == 2.0 and position_cap(p, cfg.params) == 1.0
+
+
+
+@pytest.mark.parametrize("where", ["check_perp_sizing", "create_sleeve", "create_legs"])
+def test_a_refusal_at_any_step_is_skipped_and_the_supervisor_still_comes_up(tmp_path, store, monkeypatch, capfd, where):
+    """HoE 22 Dec: the market check and the store's own refusals are recorded and skipped like a bad file, and
+    `supervisor seed` returns normally with the others seeded, so `&& supervisor run` (docker-compose) still starts."""
+    from sleeve_fund import supervisor
+
+    _fund(store)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    bad = Path(_file(tmp_path / "a", assets="" if where == "create_sleeve" else '["BTC/USDT", "ETH/USDT"]'))
+    bad.write_text(bad.read_text().replace('name = "v-test"', 'name = "v-bad"'))
+    good = _file(tmp_path / "b")
+
+    def refusing(real, is_bad):
+        def call(*a, **k):
+            if is_bad(a, k):
+                raise RuntimeError(f"{where} refused")
+            return real(*a, **k)
+        return call
+
+    if where == "check_perp_sizing":
+        seen: list = []
+        monkeypatch.setattr(supervisor, "check_perp_sizing", refusing(
+            supervisor.check_perp_sizing, lambda a, k: seen.append(1) or len(seen) == 1))
+    else:
+        monkeypatch.setattr(store, where, refusing(getattr(store, where), lambda a, k: k.get("name") == "v-bad"))
+    monkeypatch.setattr(supervisor, "Store", lambda **k: store)
+
+    assert not supervisor.main(["seed", str(bad), str(good)])
+    assert "v-test" in capfd.readouterr().out
+    names = {s.name for s in store.sleeves()}
+    assert "v-test" in names
+    assert not any(n.startswith("v-bad") for n in names)
+    assert any(e["kind"] == "seed_refused" for e in store.events("v-bad"))

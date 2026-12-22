@@ -1453,7 +1453,11 @@ def seed(store: Store, paths: list[str]) -> list[str]:
             if cfg.params.get("demo_mirror") and store.add_missing_param(cfg.name, "demo_mirror", True):
                 store.decide("system", "mirror", f"demo mirror turned on from {path}", cfg.name)
             continue
-        check_perp_sizing(cfg.strategy, cfg.params)
+        try:
+            check_perp_sizing(cfg.strategy, cfg.params)
+        except Exception as exc:  # noqa: BLE001 - HoE 22 Dec: seed never raises, so the supervisor always comes up
+            store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {exc}")
+            continue
         # A stopless perp above 1x is seeded as written and refused when started (_refused), with the reason: a
         # shipped file must not stop the supervisor from coming up.
         with open(path, "rb") as fh:
@@ -1481,11 +1485,15 @@ def seed(store: Store, paths: list[str]) -> list[str]:
             try:
                 store.create_legs(**kw, assets=list(assets), universe_date=str(table.get("universe_date", "")),
                                   desired_state=state)
-            except ValueError as exc:
+            except Exception as exc:  # noqa: BLE001 - as above
                 store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {exc}")
                 continue
         else:
-            store.create_sleeve(**to_store_kwargs(cfg), desired_state=state)
+            try:
+                store.create_sleeve(**to_store_kwargs(cfg), desired_state=state)
+            except Exception as exc:  # noqa: BLE001 - as above: refused (no capital of its own once the fund holds the cash)
+                store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {exc}")
+                continue
         store.decide("system", "create", f"seeded from {path}" + ("" if start else " (stopped, to be started by the PM)"),
                      cfg.name)
         added.append(cfg.name)
