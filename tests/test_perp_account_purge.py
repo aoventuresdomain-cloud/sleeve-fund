@@ -110,3 +110,17 @@ def test_a_run_with_a_spot_leg_keeps_the_accounts_history(instrument):
         run_backtest("rules", h, instrument, params=to_params(_v5_fast()), bar_minutes=240, exec_prices=m,
                      exec_minutes=1, half_spread=0)
     assert flags == [False]
+
+
+@pytest.mark.parametrize("perps, purged", [((True, True), True), ((True, False), False), ((False, True), False),
+                                           ((False, False), False)])
+def test_only_a_run_whose_legs_are_all_perps_drops_the_history(perps, purged):
+    """HoQA on #378: a perp leg beside a spot leg (a two-leg Strategy) keeps every account's history, since the spot
+    leg's result is marked from its own."""
+    from types import SimpleNamespace
+
+    engine = SimpleNamespace(run=lambda **k: None, clear_data=lambda: None, end=lambda: None)
+    legs = [SimpleNamespace(plan=SimpleNamespace(perp=p), strategy=SimpleNamespace(purge_account_events=False),
+                            feed=pd.DataFrame(index=pd.DatetimeIndex([], tz="UTC"))) for p in perps]
+    runner.feed_legs(engine, legs)
+    assert [leg.strategy.purge_account_events for leg in legs] == [purged] * len(perps)
