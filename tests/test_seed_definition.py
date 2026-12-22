@@ -5,6 +5,7 @@ seed). Figures are synthetic."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -103,22 +104,41 @@ def test_before_the_fund_holds_the_cash_it_is_skipped_with_the_reason_and_seeded
     assert seed(store, [_file(tmp_path)]) == ["v-test"]
 
 
-def test_the_assets_start_with_the_instrument(tmp_path, store):
+@pytest.mark.parametrize("bad, words", [
+    ({"pinned": "0" * 16}, "not the pinned"),  # a definition edited past its pin
+    ({"key": "variants/no_such_definition"}, "no committed definition"),  # moved or never committed
+    ({"key": "../../sleeve_fund/x"}, "no committed definition"),
+    ({"extra": 'definition_hash = "x"'}, "can't change the definition's own settings"),
+    ({"assets": '["ETH/USDT", "BTC/USDT"]'}, "assets start with the instrument"),
+    ({"extra": "[fees]\nmaker = 0"}, "fees come from the venue profile"),
+])
+def test_a_file_that_wont_seed_is_skipped_with_the_reason_and_the_next_still_seeds(tmp_path, store, bad, words):
+    """CR M1 / HoQA on #376: seed runs before the supervisor on every deploy, so every refusal is an event and the loop
+    goes on: seed never raises, and the supervisor always comes up."""
     _fund(store)
-    assert seed(store, [_file(tmp_path, assets='["ETH/USDT", "BTC/USDT"]')]) == []
-    assert any(e["kind"] == "seed_refused" and "assets start with the instrument" in e["message"]
-               for e in store.events("v-test"))
-
-
-def test_a_file_that_no_longer_loads_is_skipped_and_the_others_still_seed(tmp_path, store):
-    """CR M1 on #376: seed runs before the supervisor on every deploy, so a definition edited past its pin (or any file
-    that won't load) is skipped with the reason, never raised."""
-    _fund(store)
+    (tmp_path / "bad").mkdir()
     (tmp_path / "ok").mkdir()
-    moved, good = _file(tmp_path, pinned="0" * 16), _file(tmp_path / "ok")
-    assert seed(store, [moved, good]) == ["v-test"]  # the moved one skipped, the next file still seeded
-    assert any(e["kind"] == "seed_refused" and "not the pinned" in e["message"] for e in store.events(None))
-    assert seed(store, [moved]) == []  # and again on the next deploy, still without raising
+    worse = Path(_file(tmp_path / "bad", **bad))
+    worse.write_text(worse.read_text().replace('name = "v-test"', 'name = "v-bad"'))
+    worse = str(worse)
+    assert seed(store, [worse, _file(tmp_path / "ok")]) == ["v-test"]
+    assert all(s.name not in ("v-bad", "v-bad~ETH") for s in store.sleeves())
+    refused = [e for e in store.events(None, limit=500) + store.events("v-bad") if e["kind"] == "seed_refused"]
+    assert any(words in e["message"] for e in refused), refused
+    assert seed(store, [worse]) == []  # and again on the next deploy, still without raising
+
+
+def test_a_seeded_strategy_whose_definition_drifted_is_left_as_it_is(tmp_path, store):
+    """Seeded once; its definition then moves past the file's pin: later seeds skip the file with the reason and leave
+    the Strategy (its params, size and state) untouched."""
+    _fund(store)
+    path = _file(tmp_path)
+    assert seed(store, [path]) == ["v-test"]
+    before = {s.name: (s.params, s.desired_state) for s in store.sleeves()}
+    Path(path).write_text(Path(path).read_text().replace(HASH, "0" * 16))
+    assert seed(store, [path]) == []
+    assert {s.name: (s.params, s.desired_state) for s in store.sleeves()} == before
+    assert any(e["kind"] == "seed_refused" and "not the pinned" in e["message"] for e in store.events(None, limit=500))
 
 
 V5 = "configs/sleeves/v5_lo_adx_paper.toml"
