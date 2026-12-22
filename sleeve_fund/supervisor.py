@@ -1442,7 +1442,13 @@ def seed(store: Store, paths: list[str]) -> list[str]:
     existing = {s.name for s in store.sleeves()}
     added = []
     for path in paths:
-        cfg = load_sleeve(path)
+        try:
+            cfg = load_sleeve(path)
+        except (ValueError, KeyError, OSError, tomllib.TOMLDecodeError) as exc:
+            # CR M1 on #376: a file that no longer loads (a definition edited past its pinned hash, or moved) is skipped
+            # with the reason on every seed, never stopping the supervisor, and every other Strategy, from coming up.
+            store.event(None, "error", "seed_refused", f"not seeded from {path}: {exc!r}")
+            continue
         if cfg.name in existing:
             if cfg.params.get("demo_mirror") and store.add_missing_param(cfg.name, "demo_mirror", True):
                 store.decide("system", "mirror", f"demo mirror turned on from {path}", cfg.name)
@@ -1467,7 +1473,9 @@ def seed(store: Store, paths: list[str]) -> list[str]:
             # the cash; refused, it is skipped with the reason and tried again at the next seed, never stopping the
             # supervisor from coming up.
             if [str(a).strip().upper() for a in assets][:1] != [cfg.instrument]:
-                raise ValueError(f"{path}: assets start with the instrument, {cfg.instrument}")
+                store.event(cfg.name, "error", "seed_refused",
+                            f"not seeded from {path}: assets start with the instrument, {cfg.instrument}")
+                continue
             kw = to_store_kwargs(cfg)
             kw.pop("instrument")
             try:

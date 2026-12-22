@@ -20,4 +20,5 @@ start = false
 
 [params]
 market = "perp"
+max_leverage = 2                      # PM 22 Dec: 1x exposure on 2x isolated margin (the aggressive profile capped at 2x)
 own_capital_share = 0.173
