@@ -195,7 +195,7 @@ def test_a_refusal_at_any_step_is_skipped_and_the_supervisor_still_comes_up(tmp_
     def refusing(real, is_bad):
         def call(*a, **k):
             if is_bad(a, k):
-                raise RuntimeError(f"{where} refused")
+                raise RuntimeError(f"{where} refused: own_capital 98765.4")
             return real(*a, **k)
         return call
 
@@ -212,4 +212,18 @@ def test_a_refusal_at_any_step_is_skipped_and_the_supervisor_still_comes_up(tmp_
     names = {s.name for s in store.sleeves()}
     assert "v-test" in names
     assert not any(n.startswith("v-bad") for n in names)
-    assert any(e["kind"] == "seed_refused" for e in store.events("v-bad"))
+    refused = [e["message"] for e in store.events("v-bad") if e["kind"] == "seed_refused"]
+    assert refused and all("RuntimeError" in m and "98765" not in m for m in refused)  # CR 22 Dec: no row values
+
+
+def test_a_plain_refusal_keeps_its_reason(tmp_path, store, monkeypatch):
+    from sleeve_fund import supervisor
+
+    _fund(store)
+
+    def refuse(*a, **k):
+        raise ValueError("isolated margin needs a stop")
+
+    monkeypatch.setattr(supervisor, "check_perp_sizing", refuse)
+    assert seed(store, [_file(tmp_path)]) == []
+    assert any("isolated margin needs a stop" in e["message"] for e in store.events("v-test") if e["kind"] == "seed_refused")

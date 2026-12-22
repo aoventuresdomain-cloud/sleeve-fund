@@ -1433,6 +1433,13 @@ class Supervisor:
             self._stop(name, proc, "supervisor shutting down")
 
 
+def _refusal(exc: Exception) -> str:
+    """The reason a seed step was refused, for the event log. A refusal (ValueError) says why in words that carry only
+    what the committed file already shows; anything else is named by its type alone, since a database error's text
+    holds the row's bound parameters, the resolved own_capital among them (CR, 22 Dec)."""
+    return str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__} (details withheld)"
+
+
 def seed(store: Store, paths: list[str]) -> list[str]:
     """Insert sleeves from TOML files that aren't in the database yet. Never overwrites. A file with
     `start = false` under [sleeve] adds its strategy stopped, for the PM to start from the dashboard.
@@ -1456,7 +1463,7 @@ def seed(store: Store, paths: list[str]) -> list[str]:
         try:
             check_perp_sizing(cfg.strategy, cfg.params)
         except Exception as exc:  # noqa: BLE001 - HoE 22 Dec: seed never raises, so the supervisor always comes up
-            store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {exc}")
+            store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {_refusal(exc)}")
             continue
         # A stopless perp above 1x is seeded as written and refused when started (_refused), with the reason: a
         # shipped file must not stop the supervisor from coming up.
@@ -1486,13 +1493,13 @@ def seed(store: Store, paths: list[str]) -> list[str]:
                 store.create_legs(**kw, assets=list(assets), universe_date=str(table.get("universe_date", "")),
                                   desired_state=state)
             except Exception as exc:  # noqa: BLE001 - as above
-                store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {exc}")
+                store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {_refusal(exc)}")
                 continue
         else:
             try:
                 store.create_sleeve(**to_store_kwargs(cfg), desired_state=state)
             except Exception as exc:  # noqa: BLE001 - as above: refused (no capital of its own once the fund holds the cash)
-                store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {exc}")
+                store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {_refusal(exc)}")
                 continue
         store.decide("system", "create", f"seeded from {path}" + ("" if start else " (stopped, to be started by the PM)"),
                      cfg.name)
