@@ -5,7 +5,7 @@ name: status
 # Events (F-STATUS-25): the latest 25 of every kind are followed by a count of each kind and level over the same two
 # hours, so a kind the 25 crowd out still shows, and by the warnings and errors alone; the kinds input lists those
 # kinds in full over 24 hours.
-# private (HoE 22 Dec, PM's card 10:39 UTC): the repository is public, so with private true the whole read goes to a file
+# private (HoE 22 Dec, PM's card 10:39 UTC): the repository is public, so private is the default: with it the whole read goes to a file
 # that is encrypted on the runner to the project's sheet-export key (deploy/keys/sheet-export.pub.pem), as sheet-export
 # does, and kept only as a 3-day artifact; the log shows byte counts only. Decrypt with scripts/decrypt_sheet_export.sh.
 on:
@@ -16,9 +16,9 @@ on:
         type: string
         default: ""
       private:
-        description: "Encrypt the output to the project's key instead of printing it (the log is public)"
+        description: "Encrypt the output to the project's key instead of printing it (the log is public); untick to print"
         type: boolean
-        default: false
+        default: true
 jobs:
   status:
     runs-on: ubuntu-24.04

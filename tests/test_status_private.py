@@ -31,10 +31,10 @@ def _env(tmp_path, private, bin_):
             "PRIVATE": private, "RUNNER_TEMP": str(tmp_path / "rt")}
 
 
-def _server(tmp_path):
+def _server(tmp_path, code=0):
     bin_ = tmp_path / "bin"
     bin_.mkdir()
-    (bin_ / "ssh").write_text(f'#!/bin/bash\necho "{SECRET}"\necho err-{SECRET} >&2\n')
+    (bin_ / "ssh").write_text(f'#!/bin/bash\necho "{SECRET}"\necho err-{SECRET} >&2\nexit {code}\n')
     (bin_ / "ssh").chmod(0o755)
     (tmp_path / "rt").mkdir()
     return bin_
@@ -78,6 +78,15 @@ def test_private_mode_prints_nothing_and_round_trips(tmp_path):
     assert SECRET in text and f"err-{SECRET}" in text
 
 
+def test_a_failed_read_still_prints_nothing_and_keeps_the_output_for_encrypting(tmp_path):
+    bin_ = _server(tmp_path, code=255)
+    res = subprocess.run(["bash", "-e", "-c", _step("Read the server")["run"]], capture_output=True, text=True,
+                         check=False, env=_env(tmp_path, "true", bin_))
+    assert res.returncode == 255
+    assert SECRET not in res.stdout + res.stderr
+    assert SECRET in (tmp_path / "rt" / "plain" / "status.txt").read_text()
+
+
 def test_encrypt_fails_without_output(tmp_path):
     bin_ = _server(tmp_path)
     res = subprocess.run(["bash", "-e", "-c", _step("Encrypt")["run"]], capture_output=True, text=True, check=False,
@@ -85,10 +94,10 @@ def test_encrypt_fails_without_output(tmp_path):
     assert res.returncode != 0
 
 
-def test_private_steps_only_run_when_asked_and_default_is_public():
+def test_private_steps_only_run_when_asked_and_default_is_private():
     wf = _wf()
     inp = wf[True]["workflow_dispatch"]["inputs"]["private"]
-    assert inp["type"] == "boolean" and inp["default"] is False
+    assert inp["type"] == "boolean" and inp["default"] is True
     steps = wf["jobs"]["status"]["steps"]
     gated = [s for s in steps if s.get("name") == "Encrypt" or "checkout" in s.get("uses", "")
              or "upload-artifact" in s.get("uses", "")]
