@@ -131,20 +131,59 @@ class SleeveConfig:
         return f"{self.instrument_id}-{self.bar_spec}"
 
 
+# Committed rule-builder definitions, by their key: the path under here, no suffix (as the New Strategy form names them).
+DEFINITIONS_DIR = Path(__file__).resolve().parents[2] / "configs" / "definitions"
+
+
+def definition_params(key: str, pinned_hash: str, venue: str) -> dict:
+    """The `rules` params of a committed definition, named by its key and pinned by its content hash, as the New
+    Strategy form copies them in (dashboard _definition_params): the file reloaded and checked, refused if its hash is
+    no longer the pinned one, then to_params on the venue, with allow_short when it has a short side."""
+    from sleeve_fund.strategies.definitions import (
+        check_definition,
+        definition_hash,
+        load_definition_file,
+        to_params,
+    )
+
+    path = (DEFINITIONS_DIR / f"{key}.toml").resolve()
+    if DEFINITIONS_DIR.resolve() not in path.parents or not path.is_file():
+        raise ValueError(f"definition {key!r}: no committed definition by that key under configs/definitions/")
+    defn = load_definition_file(path)
+    check_definition(defn)
+    if (now := definition_hash(defn)) != str(pinned_hash):
+        raise ValueError(f"definition {key!r}: its content hash is {now}, not the pinned {pinned_hash or '(none)'}")
+    params = to_params(defn, venue)
+    if "short" in defn:
+        params["allow_short"] = True
+    return params
+
+
 def load_sleeve(path: str | Path) -> SleeveConfig:
+    """A sleeve file. [sleeve] may name a committed definition (`definition`, its key, with `definition_hash`) instead of
+    spelling the rules out: its params come first and the file's [params] (market, sizing) go on top, never a rule."""
     with open(path, "rb") as fh:
         raw = tomllib.load(fh)
     sleeve = raw.get("sleeve", {})
     if "fees" in raw:
         raise ValueError(f"{path}: fees come from the venue profile (sleeve_fund/venues.py); remove [fees]")
     check_hub_bar_spec(sleeve.get("venue", DEFAULT_VENUE), sleeve["bar_spec"])
+    params = dict(raw.get("params", {}))
+    if "definition" in sleeve:
+        if sleeve.get("strategy", "rules") != "rules":
+            raise ValueError(f"{path}: a definition runs on the rule builder (strategy = \"rules\")")
+        defined = definition_params(str(sleeve["definition"]), str(sleeve.get("definition_hash", "")),
+                                    sleeve.get("venue", DEFAULT_VENUE))
+        if clash := sorted(k for k in params if k in defined and params[k] != defined[k]):
+            raise ValueError(f"{path}: [params] can't change the definition's own settings: {', '.join(clash)}")
+        params = {**defined, **params}
     return SleeveConfig(
         name=sleeve["name"],
-        strategy=sleeve["strategy"],
+        strategy=sleeve.get("strategy", "rules") if "definition" in sleeve else sleeve["strategy"],
         instrument=sleeve["instrument"],
         bar_spec=sleeve["bar_spec"],
         starting_balance=float(sleeve["starting_balance"]),
-        params=dict(raw.get("params", {})),
+        params=params,
         max_notional=sleeve.get("max_notional"),
         warmup_bars=int(sleeve.get("warmup_bars", 0)),
         risk_profile=sleeve.get("risk_profile", "balanced"),

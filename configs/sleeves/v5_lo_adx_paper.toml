@@ -1,0 +1,24 @@
+# V5 paper forward test (PM chose "Paper test", 30 Oct 2026; route B confirmed 22 Dec): the committed long-only
+# trend definition with the daily ADX gate, by its key and content hash, on BTC and ETH perpetuals as one Strategy
+# with two legs, 4-hour bars built from minutes. SOL joins later, by its own change, once its start check passes
+# (research/quant-researcher/v5-paper-forward-test-preregistration-30oct.md).
+# Each leg is sized as 0.173 of the fund, resolved once when it is first seeded and kept in the database only. Added
+# stopped: the PM starts it from the dashboard. Paper only.
+
+[sleeve]
+name = "v5-lo-adx-paper"
+definition = "variants/qr01b_trend_multispeed_lo_v5_adx"
+definition_hash = "5e2fd5a2055facf4"
+instrument = "BTC/USDT"
+assets = ["BTC/USDT", "ETH/USDT"]
+universe_date = "2026-10-30"
+venue = "binance"
+bar_spec = "4-HOUR-LAST-INTERNAL"
+starting_balance = 0
+risk_profile = "aggressive"
+start = false
+
+[params]
+market = "perp"
+max_leverage = 2                      # PM 22 Dec: 1x exposure on 2x isolated margin (the aggressive profile capped at 2x)
+own_capital_share = 0.173

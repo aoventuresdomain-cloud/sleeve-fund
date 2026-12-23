@@ -1433,6 +1433,13 @@ class Supervisor:
             self._stop(name, proc, "supervisor shutting down")
 
 
+def _refusal(exc: Exception) -> str:
+    """The reason a seed step was refused, for the event log. A refusal (ValueError) says why in words that carry only
+    what the committed file already shows; anything else is named by its type alone, since a database error's text
+    holds the row's bound parameters, the resolved own_capital among them (CR, 22 Dec)."""
+    return str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__} (details withheld)"
+
+
 def seed(store: Store, paths: list[str]) -> list[str]:
     """Insert sleeves from TOML files that aren't in the database yet. Never overwrites. A file with
     `start = false` under [sleeve] adds its strategy stopped, for the PM to start from the dashboard.
@@ -1442,21 +1449,88 @@ def seed(store: Store, paths: list[str]) -> list[str]:
     existing = {s.name for s in store.sleeves()}
     added = []
     for path in paths:
-        cfg = load_sleeve(path)
+        try:
+            cfg = load_sleeve(path)
+        except (ValueError, KeyError, OSError, tomllib.TOMLDecodeError) as exc:
+            # CR M1 on #376: a file that no longer loads (a definition edited past its pinned hash, or moved) is skipped
+            # with the reason on every seed, never stopping the supervisor, and every other Strategy, from coming up.
+            store.event(None, "error", "seed_refused", f"not seeded from {path}: {exc!r}")
+            continue
         if cfg.name in existing:
             if cfg.params.get("demo_mirror") and store.add_missing_param(cfg.name, "demo_mirror", True):
                 store.decide("system", "mirror", f"demo mirror turned on from {path}", cfg.name)
             continue
-        check_perp_sizing(cfg.strategy, cfg.params)
+        try:
+            check_perp_sizing(cfg.strategy, cfg.params)
+        except Exception as exc:  # noqa: BLE001 - HoE 22 Dec: seed never raises, so the supervisor always comes up
+            store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {_refusal(exc)}")
+            continue
         # A stopless perp above 1x is seeded as written and refused when started (_refused), with the reason: a
         # shipped file must not stop the supervisor from coming up.
         with open(path, "rb") as fh:
-            start = tomllib.load(fh).get("sleeve", {}).get("start", True)
-        store.create_sleeve(**to_store_kwargs(cfg), desired_state="running" if start else "stopped")
+            table = tomllib.load(fh).get("sleeve", {})
+        start = table.get("start", True)
+        state = "running" if start else "stopped"
+        if (table.get("assets") or "own_capital_share" in cfg.params) and bridge_start(store) is None:
+            # Made only inside the fund (a multi-asset Strategy, or one sized as a share of it): until the PM's re-base
+            # deposit has moved the cash into the fund there is nothing to make it from. That is a wait, not a fault, so
+            # it is a warning, and the next seed after the re-base makes it.
+            store.event(cfg.name, "warning", "seed_waiting",
+                        f"not seeded from {path} yet: it is made once the fund holds the cash")
+            continue
+        if "own_capital_share" in cfg.params:
+            # A share of the fund, resolved once, here, when the Strategy is first made (a later seed skips it above, so
+            # never re-sizes it): the amount goes into the database only, never a log or a committed file (HoE, 22 Dec).
+            try:
+                cfg = replace(cfg, params=_own_capital_from_share(store, cfg.params))
+            except ValueError as exc:
+                store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {exc}")
+                continue
+        if assets := table.get("assets"):
+            # A multi-asset Strategy (Store.create_legs): the instrument is its first asset. Made only once the fund holds
+            # the cash; refused, it is skipped with the reason and tried again at the next seed, never stopping the
+            # supervisor from coming up.
+            if [str(a).strip().upper() for a in assets][:1] != [cfg.instrument]:
+                store.event(cfg.name, "error", "seed_refused",
+                            f"not seeded from {path}: assets start with the instrument, {cfg.instrument}")
+                continue
+            kw = to_store_kwargs(cfg)
+            kw.pop("instrument")
+            try:
+                store.create_legs(**kw, assets=list(assets), universe_date=str(table.get("universe_date", "")),
+                                  desired_state=state)
+            except Exception as exc:  # noqa: BLE001 - as above
+                store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {_refusal(exc)}")
+                continue
+        else:
+            try:
+                store.create_sleeve(**to_store_kwargs(cfg), desired_state=state)
+            except Exception as exc:  # noqa: BLE001 - as above: refused (no capital of its own once the fund holds the cash)
+                store.event(cfg.name, "error", "seed_refused", f"not seeded from {path}: {_refusal(exc)}")
+                continue
         store.decide("system", "create", f"seeded from {path}" + ("" if start else " (stopped, to be started by the PM)"),
                      cfg.name)
         added.append(cfg.name)
     return added
+
+
+def _own_capital_from_share(store: Store, params: dict) -> dict:
+    """params with own_capital_share turned into own_capital: that share of the fund's marked equity now. Refused (in
+    words that never carry the amount) for a share outside (0, 1], one set with own_capital as well, or a fund whose
+    equity can't be read or isn't above 0: never a default amount."""
+    share = params["own_capital_share"]
+    if "own_capital" in params:
+        raise ValueError("own_capital and own_capital_share are both set: one or the other")
+    if isinstance(share, bool) or not isinstance(share, int | float) or not 0 < share <= 1:
+        raise ValueError("own_capital_share is a share of the fund above 0 and at most 1")
+    try:
+        equity = fund_equity(store)
+    except Exception as exc:  # noqa: BLE001 - any failure to mark the book refuses the seed
+        raise ValueError(f"the fund's equity can't be read to size it ({type(exc).__name__})") from None
+    if not equity > 0:
+        raise ValueError("the fund's equity isn't above 0, so it can't be sized from a share of it")
+    rest = {k: v for k, v in params.items() if k != "own_capital_share"}
+    return {**rest, "own_capital": float(round(equity * Decimal(str(share)), 2))}
 
 
 def _flatten_again(store: Store, name: str, why: str, since, qty: float | str) -> bool:
