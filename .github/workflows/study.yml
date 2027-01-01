@@ -42,6 +42,11 @@ on:
         type: boolean
         required: false
         default: false
+      one_shot:
+        description: Run a one-shot list (a seal or a history check), once, behind its lock (configs from main only)
+        type: boolean
+        required: false
+        default: false
       configs_from:
         description: Research configs from main at this commit (main), or the deployed image's (image)
         type: choice
@@ -152,8 +157,14 @@ jobs:
           DRY: ${{ inputs.count_signals && '--count-signals' || (inputs.dry_run && '--dry-run' || '') }}
           FROM: ${{ inputs.configs_from }}
           SHA: ${{ github.sha }}
+          ONE_SHOT: ${{ inputs.one_shot }}
         run: |
-          MOUNTS= TRIES=
+          MOUNTS= TRIES= SHOT=
+          if [ "$ONE_SHOT" = true ]; then
+            # Advisor 1 Jan 2027: the lock records the deployed image's commit (the engine) and these configs' commit
+            [ "$FROM" = main ] || { echo "a one-shot list runs on research configs from main only"; exit 1; }
+            SHOT="--one-shot --engine-sha \$(sudo cat /opt/sleeve-fund/.deployed_sha) --configs-sha $SHA"
+          fi
           if [ "$FROM" = main ]; then
             MOUNTS="-v /opt/sleeve-research/$SHA/definitions:/app/configs/definitions:ro -v /opt/sleeve-research/$SHA/studies:/app/configs/studies:ro"
             TRIES="--tries-by-hand"  # each sheet says so until R-25 counts tries by family (docs/research-definitions.md)
@@ -162,4 +173,4 @@ jobs:
             echo "research configs from the deployed image"
           fi
           ssh -i ~/.ssh/id_deploy -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "$USER_AT@$HOST" \
-            "cd /opt/sleeve-fund && sudo docker compose run --rm -T --no-deps --name study-$RUN_ID $MOUNTS dashboard python -u -m sleeve_fund.research.rescore configs/studies/$LIST $ROWS --venue $VENUE --pair $PAIR $DRY $TRIES"
+            "cd /opt/sleeve-fund && sudo docker compose run --rm -T --no-deps --name study-$RUN_ID $MOUNTS dashboard python -u -m sleeve_fund.research.rescore configs/studies/$LIST $ROWS --venue $VENUE --pair $PAIR $DRY $TRIES $SHOT"
