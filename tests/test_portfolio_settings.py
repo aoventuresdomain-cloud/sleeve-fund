@@ -6,6 +6,7 @@ unmapped assets first and flagged; edits apply to new trades only."""
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from decimal import Decimal as D
 from html import unescape
 
@@ -43,6 +44,14 @@ def _form(**over) -> dict:
          "fund_stop_loss.enabled": "on", "fund_day_loss.enabled": "on", "fund_drawdown.enabled": "on", "group.BTC": "large", "group.ETH": "large", "group.SOL": "mid", "group.XRP": "mid"}
     f.update(over)
     return {k: v for k, v in f.items() if v is not None}
+
+
+def uk_label(t: datetime) -> str:
+    """The page's UK time label for t, as the dashboard's uk filter writes it: the year shows only when t is not in
+    this year, so an expected date built here stays right after the year turns."""
+    from sleeve_fund.dashboard.app import UK, utcnow
+
+    return t.astimezone(UK).strftime("%d %b %H:%M UK" if t.year == utcnow().year else "%d %b %Y %H:%M UK")
 
 
 def _text(html: str) -> str:
@@ -150,7 +159,8 @@ def test_switching_the_group_test_off_names_the_unmapped_assets_it_stops_refusin
             "and size limits.") in t
     page = _text(c.get("/portfolio-settings", auth=AUTH).text)
     assert "Version 1 · in force since" in page and "set by migration 0027" in page and "in force" in page
-    assert "14 Oct 22:00 UK" in page and "UTC" not in page.split("Edit compliance tests and groups")[1].split("const ")[0]  # v1 at 21:00 UTC, in UK time (BST)
+    v1 = datetime(2026, 10, 14, 21, 0, tzinfo=UTC)  # migration 0027's stamp
+    assert uk_label(v1) in page and "UTC" not in page.split("Edit compliance tests and groups")[1].split("const ")[0]  # v1 at 21:00 UTC, in UK time (BST)
     assert "until the next day begins" in page
     assert "Refuse or trim" in page and "Pause new trades" in page and "Flatten and halt" in page
 
