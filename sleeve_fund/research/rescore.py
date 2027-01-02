@@ -7,7 +7,9 @@ Each row of the list's studies table (| # | definition | idea family | decision 
 side; an optional fifth | market | column of perp or spot-lowfee sets the study's market instead), on the venue's
 stored history, as the Research page runs a rule-builder Strategy's. Rows with first_touch
 get the 1-minute loader through the store study. The holdout stays locked: --use-holdout is never passed, and a
-request that asks for it is refused. Each study writes only research records: its trials register row (the
+request that asks for it is refused. The one exception is a one-shot seal list (research/one_shot.py, Advisor 1 Jan
+2027): its kept row opens the sealed holdout once, dispatched with --one-shot, behind a lock written before anything is
+read. Each study writes only research records: its trials register row (the
 journal), its idea counter line and its tear sheet. No Strategy, order, fill or fund row is ever written.
 
 The job log is public, so this prints counts and per-row ran/failed with the error's class only: never a figure,
@@ -149,6 +151,39 @@ def risk_of(text: str) -> dict:
     return out
 
 
+def definition_file(name: str) -> Path:
+    """The row's definition file: a pre-registered variant's (v1 to v4, v3_adx), else configs/definitions/NAME.toml."""
+    from sleeve_fund.research.variants import PREREGISTERED, definition_path
+
+    variant = PREREGISTERED.get(name.upper())
+    path = definition_path(variant["definition"]) if variant else DEFINITIONS / f"{name}.toml"
+    if not path.is_file():
+        raise ValueError(f"no definition file {path.name}")
+    return path
+
+
+def one_shot_request(shot, text: str, rows: list, reqs: list, rnd) -> list:
+    """A one-shot list's requests, checked before anything runs: its one kept row, the definition byte for byte as
+    kept, no round (a seal or a history check is never a new try), and for a seal the holdout opened."""
+    from dataclasses import replace
+
+    from sleeve_fund.research import one_shot
+
+    if rnd is not None:
+        raise ValueError("a one-shot list names no round: a seal or a history check is never a new try")
+    if [n for n, _, _ in rows] != [shot.row]:
+        raise ValueError(f"refused: a one-shot list runs its row {shot.row} only, not rows "
+                         f"{', '.join(str(n) for n, _, _ in rows)}")
+    (n, name, req), = reqs
+    got = one_shot.file_sha256(definition_file(name))
+    if got != shot.kept_sha256:
+        raise ValueError(f"refused: row {n}'s definition file is not the kept one (SHA-256 {got[:12]}, kept "
+                         f"{shot.kept_sha256[:12]})")
+    if req.pairs is None:
+        raise ValueError("a one-shot list runs an asset list (a basket)")
+    return [(n, name, replace(req, use_holdout=shot.kind == "seal"))]
+
+
 def request(name: str, minutes: int, venue: str, pair: str, pinned=None, continuous: bool = False,
             market: str | None = None, confirming: dict | None = None, risk: dict | None = None):
     """The store study one row runs: rules, its definition's params, perp (or the row's market), the locked holdout,
@@ -161,9 +196,7 @@ def request(name: str, minutes: int, venue: str, pair: str, pinned=None, continu
     from sleeve_fund.research.variants import PREREGISTERED, definition_path
 
     variant = PREREGISTERED.get(name.upper())  # a pre-registered variant's row names it: v1 to v4, v3_adx
-    path = definition_path(variant["definition"]) if variant else DEFINITIONS / f"{name}.toml"
-    if not path.is_file():
-        raise ValueError(f"no definition file {path.name}")
+    path = definition_file(name)
     defn = load_definition_file(path)
     params = {**to_params(defn, venue.upper()), "market": "perp", **(variant["params"] if variant else {})}
     if "short" in defn:
@@ -250,6 +283,10 @@ def main(argv: list[str] | None = None, run=None, journal=None, history=None) ->
                     help="a dry run that also counts each row's entries per asset over the train window only "
                          "(no try, nothing written), for the expected-trades and one-asset pre-checks")
     ap.add_argument("--tries-by-hand", action="store_true", help=f"say on each sheet: {TRIES_BY_HAND}")
+    ap.add_argument("--one-shot", action="store_true",
+                    help="run a one-shot list (a seal or a history check), once, behind its lock")
+    ap.add_argument("--engine-sha", default="", help="with --one-shot: the deployed image's commit, for the lock")
+    ap.add_argument("--configs-sha", default="", help="with --one-shot: the research configs' commit, for the lock")
     args = ap.parse_args(argv)
     if not re.fullmatch(r"[a-z]{1,32}", args.venue) or not re.fullmatch(PAIRS, args.pair):
         print("refused: venue must be lower-case letters, pair like BTC/USDT or BTC/USDT,ETH/USDT")
@@ -266,6 +303,19 @@ def main(argv: list[str] | None = None, run=None, journal=None, history=None) ->
         risk = risk_of(text)
         reqs = [(n, name, request(name, minutes, args.venue, args.pair, pinned, continuous, market.get(n),
                                   confirming, risk)) for n, name, minutes in rows]
+        from sleeve_fund.research import one_shot
+
+        shot = one_shot.of(text)
+        if args.one_shot and shot is None:
+            raise ValueError("--one-shot is for a one-shot list only (a seal or a history check)")
+        if shot is not None:
+            if not (args.one_shot or args.dry_run or args.count_signals):
+                raise ValueError("this is a one-shot list: it runs only when dispatched as one (--one-shot)")
+            if args.one_shot and not (args.dry_run or args.count_signals) and not (
+                    one_shot.SHA.fullmatch(args.engine_sha) and one_shot.SHA.fullmatch(args.configs_sha)):
+                raise ValueError("a one-shot run records its engine and configs commits: pass --engine-sha and "
+                                 "--configs-sha")
+            reqs = one_shot_request(shot, text, rows, reqs, rnd)
         for _, _, req in reqs:
             req.validate()
         ideas = {}  # family -> the ideas its rows count under, every row of the list's, not only those picked
@@ -281,10 +331,15 @@ def main(argv: list[str] | None = None, run=None, journal=None, history=None) ->
         print(f"refused: {exc}")
         return 2
     for _, _, req in reqs:
-        assert req.use_holdout is False  # never opened from here
+        # never opened from here, but by a one-shot seal list's kept row, checked above
+        assert req.use_holdout is (shot is not None and shot.kind == "seal")
         req.validate()
-    print(f"{len(reqs)} studies on the list's settings (holdout locked)")
-    if confirming:
+    if shot is not None:
+        print(f"one shot: {shot.kind} of row {shot.row}, definition SHA-256 {shot.kept_sha256[:12]}"
+              + (", the holdout opened once" if shot.kind == "seal" else ", a note on the kept try, not a new try"))
+    else:
+        print(f"{len(reqs)} studies on the list's settings (holdout locked)")
+    if confirming and shot is None:
         print(("one try per basket" if "size_scale" not in confirming and not risk else "not new tries")
               + ": fund guards " + ("on" if confirming.get("fund_guards", True) else "OFF (research only)")
               + (f", size scale {confirming['size_scale']:g}" if "size_scale" in confirming else ""))
@@ -330,6 +385,8 @@ def main(argv: list[str] | None = None, run=None, journal=None, history=None) ->
         from sleeve_fund.research.trials import TrialsRegister
 
         register = TrialsRegister(store)
+    if shot is not None:
+        return run_one_shot(shot, args, reqs, store, run)
     for n, name, req in reqs:
         if rnd is not None:
             family = rnd.family_of(n)
@@ -356,6 +413,86 @@ def main(argv: list[str] | None = None, run=None, journal=None, history=None) ->
     if rnd is not None:  # M1 item 6: the round in one line, off the register
         print(rounds.summary(rnd, {f: rounds.used(register, i) for f, i in ideas.items()}))
     return 1 if failed else 0
+
+
+def one_shot_guards(req) -> dict:
+    """The run's guard settings, pinned in its lock: the study's fund guards and risk profile, and for a seal the
+    holdout's own run, which open_holdout makes as one fund run under the portfolio profile's guards (B38-PLAN)."""
+    out = {"fund_guards": bool(req.fund_guards), "risk_profile": req.risk_profile, "size_scale": req.size_scale}
+    if req.use_holdout:
+        out["holdout_run"] = "one fund run under the portfolio profile's guards (open_holdout)"
+    return out
+
+
+def v5_ideas(venue: str) -> set[str]:
+    """V5's idea as its single-asset studies record it (its definition's structural idea), for the seal's pre-open
+    check (Advisor 2 Jan: no V5 lock on the assets either); its basket studies count under the rules model."""
+    from sleeve_fund.research.study import idea_of
+
+    try:
+        got = idea_of(request("v5_lo_adx", 240, venue, "BTC/USDT").params, None)
+    except (OSError, ValueError):
+        return set()
+    return {got} if got else set()
+
+
+def run_one_shot(shot, args, reqs, store, run) -> int:
+    """The one-shot list's kept row, once: refused unless the kept try is in the trials register, the list it comes
+    After is done, and (a seal) the journal's holdout locks hold nothing yet for its assets; then the lock is written
+    before anything is read, the row runs, and the lock records its sheet or its failure."""
+    from sleeve_fund.research import one_shot
+    from sleeve_fund.research.basket_run import dataset_name
+    from sleeve_fund.research.trials import TrialsRegister, legacy_idea_hash
+    from sleeve_fund.venues import venue as venue_profile
+
+    (n, name, req), = reqs
+    idea = legacy_idea_hash(req.strategy)
+    if not any(t["definition_name"] == f"basket:{name}" for t in TrialsRegister(store)._counted(idea)):
+        print(f"row {n:>2} {name}: REFUSED, the kept try is not in the trials register")
+        return 2
+    if shot.after is not None:
+        before = one_shot.read(shot.after)
+        if before is None or before.get("status") != "done":
+            print(f"row {n:>2} {name}: REFUSED, {shot.after} has not run yet, and it comes first")
+            return 2
+    bases = [p.split("/")[0].upper() for p in req.pairs]
+    ideas = {idea: "the rules model", **{v: "V5" for v in v5_ideas(req.venue)}}
+    held = sorted({f"{r['underlying']} ({ideas[i]})" for i in ideas for r in store.holdout_locks(i)
+                   if any(str(r["underlying"]).upper().startswith(b) for b in bases)})
+    record = {"kind": shot.kind, "row": n, "list": Path(args.list).name, "definition": name,
+              "definition_sha256": shot.kept_sha256, "engine_sha": args.engine_sha, "configs_sha": args.configs_sha,
+              "dataset": dataset_name(venue_profile(req.venue).name, req.pairs, req.minutes),
+              "registered": shot.registered, "rule": one_shot.RULES[shot.kind], "guards": one_shot_guards(req)}
+    if shot.kind == "seal":  # Advisor 2 Jan: stated before it opens; open_holdout would refuse a held lock too
+        if held:
+            print(f"row {n:>2} {name}: REFUSED, the journal already holds a holdout lock on {', '.join(held)}, so the "
+                  "seal can't be fresh")
+            return 2
+        print(f"row {n:>2} {name}: pre-open check: no holdout lock on {', '.join(bases)} held by the rules model or V5")
+    try:
+        record = one_shot.claim(args.list, record, holdout_untouched=True)
+    except ValueError as exc:
+        print(f"row {n:>2} {name}: REFUSED, {str(exc).removeprefix('refused: ')}")
+        return 2
+    print(f"row {n:>2} {name}: lock written {record['claimed_at']} (engine {args.engine_sha[:7]}, configs "
+          f"{args.configs_sha[:7]})")
+    try:
+        route = ("unguarded: fund guards off, risk profile none" if not req.fund_guards else
+                 "guarded: fund guards on" + (f", risk profile {req.risk_profile}" if req.risk_profile else ""))
+        report = (one_shot.seal_report(record["rule"]) if shot.kind == "seal" else
+                  one_shot.history_report(record["rule"], route))
+        sheet = run(req, store=store, notes=one_shot.note(shot, record), report=report)
+    except Exception as exc:  # noqa: BLE001 - its class only (public log)
+        one_shot.settle(args.list, None, type(exc).__name__)
+        note = refusal_note(n, name, args, exc)
+        print(f"row {n:>2} {name}: FAILED ({type(exc).__name__})" + (f", note {note}" if note else ""))
+        print(peak_memory_line("run"))
+        return 1
+    stem = sheet.stem if isinstance(sheet, Path) else str(sheet)
+    one_shot.settle(args.list, stem)
+    print(f"row {n:>2} {name}: ran, sheet {stem}")
+    print(peak_memory_line("run"))
+    return 0
 
 
 def peak_memory_line(what: str = "so far") -> str:

@@ -245,7 +245,7 @@ def execution_bars(req: StudyRequest, prices: pd.DataFrame, profile, history):
 
 
 def run_store_study(req: StudyRequest, store=None, progress=None, ledger_path: Path | None = None,
-                    out_dir: Path | None = None, history=None, notes: tuple[str, ...] = ()) -> Path:
+                    out_dir: Path | None = None, history=None, notes: tuple[str, ...] = (), report=None) -> Path:
     """Run the study and write its tear sheet; returns the tear sheet's path. store: the journal
     (for the connected account's fees and the measured spread), if there is one. notes: caveats the sheet adds."""
     from sleeve_fund import spreads
@@ -267,7 +267,7 @@ def run_store_study(req: StudyRequest, store=None, progress=None, ledger_path: P
     if req.pairs is not None:  # STUDY-ASSET-LIST: one basket of the listed assets
         from sleeve_fund.research.basket_run import run_store_basket
 
-        return run_store_basket(req, store, out_dir=out_dir, history=history, notes=notes)
+        return run_store_basket(req, store, out_dir=out_dir, history=history, notes=notes, report=report)
     spec = spec_of(req.strategy)
     profile = venue_profile(req.venue)
     history = history or HistoryStore()

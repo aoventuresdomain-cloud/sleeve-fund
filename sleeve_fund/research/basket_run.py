@@ -78,9 +78,11 @@ def _minutes(history, venue: str, pair: str, first: date, last: date) -> pd.Data
     return minute
 
 
-def run_store_basket(req, store=None, out_dir: Path | None = None, history=None, notes: tuple[str, ...] = ()) -> Path:
+def run_store_basket(req, store=None, out_dir: Path | None = None, history=None, notes: tuple[str, ...] = (),
+                     report=None) -> Path:
     """The request's asset list as one basket study (research.basket.basket_study) on the venue's stored history;
-    writes its sheet and returns its path. Needs the journal: the basket's try is counted in its trials register."""
+    writes its sheet and returns its path. Needs the journal: the basket's try is counted in its trials register.
+    report: a one-shot list's section (research/one_shot.py), report(study, holdout) -> markdown, added at the end."""
     from sleeve_fund.fees import resolve as resolve_fees
     from sleeve_fund.history import HistoryStore
     from sleeve_fund.instruments import history_price_decimals
@@ -174,6 +176,8 @@ def run_store_basket(req, store=None, out_dir: Path | None = None, history=None,
                      viewed=viewed)
     if notes:  # the study list's caveats (its round's try line, M1 item 4), as a single study's sheet carries them
         text = text.rstrip("\n") + "\n\n## Notes\n\n" + "".join(f"- {n}\n" for n in notes)
+    if report is not None:
+        text = text.rstrip("\n") + "\n\n" + report(study, opened).rstrip("\n") + "\n"
     out.write_text(text, encoding="utf-8")
     write_beside(study, out)
     return out

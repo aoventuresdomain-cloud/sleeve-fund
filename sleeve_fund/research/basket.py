@@ -211,6 +211,9 @@ class BasketStudy:
 class Holdout:
     period: tuple[date, date]
     run: Measured
+    # the run's legs and their specs, for a one-shot seal's report (research/one_shot.py); nothing above reads them
+    names: list = field(default_factory=list)
+    specs: list = field(default_factory=list)
 
     @property
     def net(self) -> float:
@@ -1036,7 +1039,7 @@ def open_holdout(study: BasketStudy, period: tuple[date, date], locks: HoldoutLo
     m.passed = m.net > 0
     for a in claimed:
         locks.settle(idea, a, None)
-    return Holdout(period, m)
+    return Holdout(period, m, list(names), list(specs))
 
 
 def verdict(study: BasketStudy, holdout: Holdout | None) -> str:
