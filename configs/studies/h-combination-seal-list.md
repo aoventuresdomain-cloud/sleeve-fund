@@ -21,10 +21,10 @@ The same as the combination list, except the fund guards: the holdout is opened 
   on top, as studies charge it.
 - **Walk-forward:** train 366 days (2024, fits nothing: settings are fixed), test 485 days (2025-01-01 to 2026-04-30).
 - **Risk:** risk profile "none" (research: 1x, uncapped).
-- **Fund guards:** on
+- **Fund guards:** on (pinned in the lock with the holdout's own run: one fund run under the portfolio profile's guards)
 - **One shot:** seal of row 1
 - **Kept definition SHA-256:** 87d851f87d810cbe8a99b05b50034d779b4f2a3a5f36db3b3e077c0f9d824339
-- **Registered before the run:** the seal fails if the holdout's net at the venue's fees is not above 0; no re-spec after it, and the label stays "candidate (test window not independent)" until the history check is in.
+- **Registered before the run:** the seal fails if the holdout's net at the venue's fees is at or below 0; random entry below 90% on the holdout's days fails it only with at least 40 holdout trips, and with fewer it reads "passed, thin sample"; no re-spec after it, no comparison with the kept sheet, and the label stays "candidate (test window not independent)" until the history check is in.
 
 ## Pinned dates
 

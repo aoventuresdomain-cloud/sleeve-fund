@@ -10,6 +10,7 @@ A lock is written before anything is read, as the seal's. It runs only after the
 
 The sheet's own lines give the reported figures: the net at the venue's fees, the random-entry percentile, the largest
 asset's share with the over-80% one-asset flag, and the BTC and ETH only re-run's net and random entry (Without SOL).
+Its one-shot section adds the route (unguarded), each asset's coverage, and 2021, 2022 and 2023 apart.
 
 ## Common settings
 
@@ -19,8 +20,8 @@ The same as the combination list, on earlier dates. The holdout after them is ne
   stored history. No other asset.
 - **Fees per side:** 0% and 0.055% (VIP 0 perpetual taker), ladder to 2x. Market orders only. Half the measured spread
   on top, as studies charge it.
-- **Walk-forward:** train 212 days (fits nothing: settings are fixed; it holds the 201-day warm-up), test 975 days
-  (2021-05-01 to 2023-12-31).
+- **Walk-forward:** train 206 days (fits nothing: settings are fixed; it holds the 201-day warm-up), test 961 days
+  (2021-05-15 to 2023-12-31).
 - **Risk:** risk profile "none" (research: 1x, uncapped and unguarded).
 - **Fund guards:** off
 - **One shot:** history of row 1
@@ -30,15 +31,16 @@ The same as the combination list, on earlier dates. The holdout after them is ne
 
 ## Pinned dates
 
-UTC calendar days; the decision candles close on them. The data start leaves room after SOL's perpetual listed.
+UTC calendar days; the decision candles close on them. The data start is the V5 basket lists' (2020-10-21), which
+the stored history already served for all three.
 
-- **Data start:** 2020-10-01
+- **Data start:** 2020-10-21
 - **Research end:** 2023-12-31
 - **Holdout:** 2024-01-01 to 2024-06-30
 
 | Fold | Train start | Test start | Test end |
 | --- | --- | --- | --- |
-| 1 | 2020-10-01 | 2021-05-01 | 2023-12-31 |
+| 1 | 2020-10-21 | 2021-05-15 | 2023-12-31 |
 
 ## Studies (definition in configs/definitions/variants/)
 

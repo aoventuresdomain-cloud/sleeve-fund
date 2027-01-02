@@ -415,6 +415,27 @@ def main(argv: list[str] | None = None, run=None, journal=None, history=None) ->
     return 1 if failed else 0
 
 
+def one_shot_guards(req) -> dict:
+    """The run's guard settings, pinned in its lock: the study's fund guards and risk profile, and for a seal the
+    holdout's own run, which open_holdout makes as one fund run under the portfolio profile's guards (B38-PLAN)."""
+    out = {"fund_guards": bool(req.fund_guards), "risk_profile": req.risk_profile, "size_scale": req.size_scale}
+    if req.use_holdout:
+        out["holdout_run"] = "one fund run under the portfolio profile's guards (open_holdout)"
+    return out
+
+
+def v5_ideas(venue: str) -> set[str]:
+    """V5's idea as its single-asset studies record it (its definition's structural idea), for the seal's pre-open
+    check (Advisor 2 Jan: no V5 lock on the assets either); its basket studies count under the rules model."""
+    from sleeve_fund.research.study import idea_of
+
+    try:
+        got = idea_of(request("v5_lo_adx", 240, venue, "BTC/USDT").params, None)
+    except (OSError, ValueError):
+        return set()
+    return {got} if got else set()
+
+
 def run_one_shot(shot, args, reqs, store, run) -> int:
     """The one-shot list's kept row, once: refused unless the kept try is in the trials register, the list it comes
     After is done, and (a seal) the journal's holdout locks hold nothing yet for its assets; then the lock is written
@@ -435,16 +456,19 @@ def run_one_shot(shot, args, reqs, store, run) -> int:
             print(f"row {n:>2} {name}: REFUSED, {shot.after} has not run yet, and it comes first")
             return 2
     bases = [p.split("/")[0].upper() for p in req.pairs]
-    held = [r["underlying"] for r in store.holdout_locks(idea) if any(str(r["underlying"]).upper().startswith(b)
-                                                                       for b in bases)]
+    ideas = {idea: "the rules model", **{v: "V5" for v in v5_ideas(req.venue)}}
+    held = sorted({f"{r['underlying']} ({ideas[i]})" for i in ideas for r in store.holdout_locks(i)
+                   if any(str(r["underlying"]).upper().startswith(b) for b in bases)})
     record = {"kind": shot.kind, "row": n, "list": Path(args.list).name, "definition": name,
               "definition_sha256": shot.kept_sha256, "engine_sha": args.engine_sha, "configs_sha": args.configs_sha,
               "dataset": dataset_name(venue_profile(req.venue).name, req.pairs, req.minutes),
-              "registered": shot.registered}
-    if shot.kind == "seal" and held:  # open_holdout would refuse too: the look can't be fresh
-        print(f"row {n:>2} {name}: REFUSED, the journal already holds a holdout lock on {', '.join(sorted(held))}, so "
-              "the seal can't be fresh")
-        return 2
+              "registered": shot.registered, "rule": one_shot.RULES[shot.kind], "guards": one_shot_guards(req)}
+    if shot.kind == "seal":  # Advisor 2 Jan: stated before it opens; open_holdout would refuse a held lock too
+        if held:
+            print(f"row {n:>2} {name}: REFUSED, the journal already holds a holdout lock on {', '.join(held)}, so the "
+                  "seal can't be fresh")
+            return 2
+        print(f"row {n:>2} {name}: pre-open check: no holdout lock on {', '.join(bases)} held by the rules model or V5")
     try:
         record = one_shot.claim(args.list, record, holdout_untouched=True)
     except ValueError as exc:
@@ -453,7 +477,11 @@ def run_one_shot(shot, args, reqs, store, run) -> int:
     print(f"row {n:>2} {name}: lock written {record['claimed_at']} (engine {args.engine_sha[:7]}, configs "
           f"{args.configs_sha[:7]})")
     try:
-        sheet = run(req, store=store, notes=one_shot.note(shot, record))
+        route = ("unguarded: fund guards off, risk profile none" if not req.fund_guards else
+                 "guarded: fund guards on" + (f", risk profile {req.risk_profile}" if req.risk_profile else ""))
+        report = (one_shot.seal_report(record["rule"]) if shot.kind == "seal" else
+                  one_shot.history_report(record["rule"], route))
+        sheet = run(req, store=store, notes=one_shot.note(shot, record), report=report)
     except Exception as exc:  # noqa: BLE001 - its class only (public log)
         one_shot.settle(args.list, None, type(exc).__name__)
         note = refusal_note(n, name, args, exc)

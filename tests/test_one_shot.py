@@ -49,8 +49,9 @@ class Runs:
     def __init__(self, fail: BaseException | None = None):
         self.seen, self.fail = [], fail
 
-    def __call__(self, req, store=None, notes=()):
+    def __call__(self, req, store=None, notes=(), report=None):
         self.seen.append((req, notes))
+        self.reports = [*getattr(self, "reports", []), report]
         if self.fail is not None:
             raise self.fail
         return Path(f"qrhc_trend_pullback_combination_sheet{len(self.seen)}.md")
@@ -80,14 +81,24 @@ def test_the_seal_opens_the_holdout_of_the_kept_row_once_and_records_its_lock_fi
     seen_lock = []
     runs = Runs()
 
-    def run(req, store=None, notes=()):
+    def run(req, store=None, notes=(), report=None):
         seen_lock.append(json.loads((locks / f"{SEAL.stem}.json").read_text()))  # written before anything is read
-        return runs(req, store, notes)
+        return runs(req, store, notes, report)
 
     assert _main(SEAL, store, run) == 0
+    assert ("pre-open check: no holdout lock on BTC, ETH, SOL held by the rules model or V5"
+            in capfd.readouterr().out)
     (req, notes), = runs.seen
     assert req.use_holdout is True and tuple(req.pairs) == tuple(PAIR.split(",")) and req.fund_guards is True
     assert seen_lock[0]["status"] == "claimed" and seen_lock[0]["sheet"] is None
+    # the rule and the guards are pinned in the lock before it opens (Advisor 2 Jan)
+    assert seen_lock[0]["rule"] == {"net_fails_at_or_below": 0.0, "random_fails_below": 90.0,
+                                    "random_judged_from_trips": 40, "fee": "the venue's"}
+    assert seen_lock[0]["guards"]["fund_guards"] is True and seen_lock[0]["guards"]["risk_profile"] is None
+    assert "portfolio profile's guards" in seen_lock[0]["guards"]["holdout_run"]
+    assert "passed, thin sample" in seen_lock[0]["registered"] and "at least 40" in seen_lock[0]["registered"]
+    assert "no comparison with the kept sheet" in seen_lock[0]["registered"]
+    assert callable(runs.reports[0])
     rec = json.loads((locks / f"{SEAL.stem}.json").read_text())
     assert rec["status"] == "done" and rec["sheet"] == "qrhc_trend_pullback_combination_sheet1"
     assert rec["definition_sha256"] == one_shot.file_sha256(DEFINITION)
@@ -118,6 +129,16 @@ def test_a_seal_is_refused_once_the_journal_holds_a_holdout_lock_on_its_assets(s
     assert _main(SEAL, store, runs) == 2
     assert not runs.seen and not (locks / f"{SEAL.stem}.json").exists()
     assert "REFUSED, the journal already holds a holdout lock on SOLUSDT-PERP" in capfd.readouterr().out
+
+
+def test_a_seal_is_refused_on_a_v5_holdout_lock_on_its_assets(store, locks, capfd):
+    _kept(store)
+    (v5,) = rescore.v5_ideas("binance")
+    assert v5 != legacy_idea_hash("rules")
+    HoldoutLocks(store).open(v5, "ETH", "2025-10-21", "2026-10-20")
+    runs = Runs()
+    assert _main(SEAL, store, runs) == 2 and not runs.seen
+    assert "holdout lock on ETH (V5)" in capfd.readouterr().out
 
 
 @pytest.mark.parametrize("why, tweak, said", [
@@ -173,11 +194,14 @@ def test_the_history_check_runs_after_the_seal_only_never_opens_the_holdout_and_
     req, notes = runs.seen[-1]
     assert req.use_holdout is False and req.fund_guards is False
     assert req.pinned.research_end.isoformat() == "2023-12-31" and req.pinned.folds[0].test_start.year == 2021
+    assert req.pinned.data_start.isoformat() == "2020-10-21"
     assert "a note on the kept try, not a new try" in notes[0]
     assert "random-entry percentile is below 90%" in notes[1]
     assert _main(HISTORY, store, runs) == 2  # one shot
     rec = json.loads((locks / f"{HISTORY.stem}.json").read_text())
     assert rec["kind"] == "history" and rec["status"] == "done"
+    assert rec["guards"] == {"fund_guards": False, "risk_profile": None, "size_scale": None}
+    assert rec["rule"]["net_fails_below"] == 0.0 and rec["rule"]["random_fails_below"] == 90.0
 
 
 def test_the_workflow_still_never_opens_the_holdout_itself_and_passes_the_commits_on_a_one_shot():
@@ -191,3 +215,57 @@ def test_no_other_list_opens_the_holdout():
     """The guard's "never" holds for every list but a kept row's seal."""
     seals = [p.name for p in STUDIES.glob("*.md") if (s := one_shot.of(p.read_text())) and s.kind == "seal"]
     assert seals == [SEAL.name]
+
+
+# ---- The one-shot sections, on a small synthetic basket (test_b38's) -------------------------------------------
+
+@pytest.fixture(scope="module")
+def synthetic(tmp_path_factory):
+    import test_b38_basket_study as b38
+
+    from sleeve_fund.research import basket as bk
+
+    register = b38._register(tmp_path_factory.mktemp("one-shot"))
+    study = b38._study(None, register=register)
+    held = bk.open_holdout(study, b38.HOLDOUT, HoldoutLocks(register.store), capital=b38.CAPITAL, profile=b38.LOOSE,
+                           warm_days=40)
+    return study, held
+
+
+def test_the_seals_section_reads_the_holdouts_own_run_and_the_registered_rule(synthetic):
+    from sleeve_fund.research import basket as bk
+
+    study, held = synthetic
+    text = one_shot.seal_report(one_shot.RULES["seal"])(study, held)
+    bars = {n: bk._bar(sp) for n, sp in zip(held.names, held.specs, strict=True)}
+    trips = len(bk.test_trades(held.run, bars, [held.period]))
+    assert f"- **Net at the venue's fees:** {held.net:+.1%}" in text
+    assert f"- **Trips:** {trips};" in text and "**Guard activations:**" in text and "entry intents" in text
+    assert "kept" not in text  # no comparison with the kept sheet
+    reading = text.split("**Registered rule's reading:** ")[1]
+    if held.net <= 0:
+        assert reading.startswith("FAIL: the net")
+    elif trips < one_shot.SEAL_MIN_TRIPS:
+        assert reading.startswith("passed, thin sample")
+
+
+def test_a_thin_holdout_reads_passed_thin_sample_whatever_its_random_entry(synthetic, monkeypatch):
+    study, held = synthetic
+    monkeypatch.setattr(held.run, "net", 0.05)
+    rule = {**one_shot.RULES["seal"], "random_judged_from_trips": 10**6}
+    assert "passed, thin sample" in one_shot.seal_report(rule)(study, held)
+    monkeypatch.setattr(held.run, "net", 0.0)
+    assert "FAIL: the net at the venue's fees is not above 0" in one_shot.seal_report(rule)(study, held)
+
+
+def test_the_history_section_gives_its_route_each_assets_coverage_and_each_year_apart(synthetic):
+    study, _ = synthetic
+    text = one_shot.history_report(one_shot.RULES["history"], "unguarded: fund guards off, risk profile none")(study,
+                                                                                                             None)
+    assert "- **Route:** unguarded: fund guards off, risk profile none." in text
+    for a in study.basket.assets:
+        assert f"{a.instrument.id}: decision bars {a.prices.index[0]:%d %b %Y}" in text
+    years = sorted({t.year for t in study.base.returns.index})
+    assert all(f"- **{y}** (" in text for y in years)
+    assert "BTC and ETH only (Without SOL re-run)" in text and "SOL's share" in text
+    assert "**Registered rule's reading:** " in text
