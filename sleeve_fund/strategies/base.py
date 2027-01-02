@@ -61,6 +61,7 @@ LOCKING_INTENTS = (*EXIT_LEGS, "liquidation", "liquidation_cut")
 # The resting stops a backtest keeps: the model's own, and the risk guard's (_rest_risk_stop).
 STOP_INTENTS = ("stop_loss", "risk_halt", "risk_pause", "liquidation_cut", "liquidation")
 MINUTE_NS = 60_000_000_000
+PURGE_EVERY_NS = 60 * MINUTE_NS  # backtests: how often a perp run drops its account's old states (on_bar)
 # B43-PRECISION 3(b) (Advisor 20 Oct): an exit still open this many of the Strategy's bars after the first that traded
 # through its price, and at least EXIT_UNFILLED_FLOOR_NS after that bar opened, raises an ERROR alert once
 # (_exit_backstop): a precision mismatch or a venue that never fills it, never silent. Stops and the other protective
@@ -2959,7 +2960,18 @@ class LongFlatStrategy(Strategy):
         self._send_entry(OrderSide.BUY if side > 0 else OrderSide.SELL, qty, reason, signal,
                          on_sent=lambda sent_qty: self.entry_sent(sent_qty, values))
 
+    # Backtests where every leg is a perp (research.runner.feed_legs): the simulated margin account keeps every state
+    # change it has had (each stop re-price is one), and each read of it (_account, twice a minute) copies all of
+    # them, so a multi-year run slowed with its own length and the 2x V5 reference never finished in 6 hours. Only the
+    # latest state is ever read: a perp's equity is marked from its fills (runner._perp_mark_to_market), never from the
+    # account's history, so the older states are dropped once an hour of simulated time.
+    purge_account_events = False
+    _purge_next = 0
+
     def on_bar(self, bar: Bar) -> None:
+        if self.purge_account_events and (now := self.clock.timestamp_ns()) >= self._purge_next:
+            self.cache.purge_account_events(now, 0)
+            self._purge_next = now + PURGE_EVERY_NS
         self._recheck_claims()  # ON only: the orders held by the OwnershipGate past their grace (MUST 21)
         self._deciding = self._deciding_bar = None
         try:

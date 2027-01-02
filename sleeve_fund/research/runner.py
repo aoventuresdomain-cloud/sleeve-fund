@@ -503,6 +503,9 @@ def feed_legs(engine: BacktestEngine, legs: list[Leg]) -> None:
     """Run the engine over every leg's bars. Fed in slices so memory stays at one slice of engine bars however long
     the run: five years of minutes at once is about 2.6 million bar objects. Streaming gives the same result. Each
     slice covers the same span of time for every leg, so the engine never goes back in time between slices."""
+    if all(leg.plan.perp for leg in legs):  # no leg's result reads its account's history (leg_result)
+        for leg in legs:
+            leg.strategy.purge_account_events = True
     if len(legs) == 1:
         leg = legs[0]
         for i in range(0, len(leg.feed), CHUNK_BARS):
