@@ -247,6 +247,8 @@ def history_report(rule: dict, route: str):
     and the registered rule's reading with the one-asset flag and the BTC and ETH only lines."""
 
     def report(study, holdout) -> str:
+        import pandas as pd
+
         from sleeve_fund.research import basket as bk
 
         base = study.base
@@ -259,7 +261,9 @@ def history_report(rule: dict, route: str):
         for y in sorted({t.year for t in base.returns.index}):
             ret = base.returns[[t.year == y for t in base.returns.index]]
             pnl = base.pnl[[t.year == y for t in base.pnl.index]]
-            days = f"{ret.index[0]:%d %b} to {ret.index[-1]:%d %b}"
+            part = (ret.index[0] - pd.Timedelta(days=1)).strftime("%m-%d") != "01-01" or \
+                (ret.index[-1] - pd.Timedelta(days=1)).strftime("%m-%d") != "12-31"
+            days = f"{ret.index[0]:%d %b} to {ret.index[-1]:%d %b}{', a part year' if part else ''}"
             per = ", ".join(f"{a} {_pct(float(pnl[a].sum()) / capital)}" for a in pnl.columns)
             years.append(f"- **{y}** ({days}, {len(ret)} days): net {_pct(float((1 + ret).prod() - 1))}, worst "
                          f"drawdown {_drawdown(ret):.2%}; by asset {per}.")

@@ -267,5 +267,6 @@ def test_the_history_section_gives_its_route_each_assets_coverage_and_each_year_
         assert f"{a.instrument.id}: decision bars {a.prices.index[0]:%d %b %Y}" in text
     years = sorted({t.year for t in study.base.returns.index})
     assert all(f"- **{y}** (" in text for y in years)
+    assert ", a part year" in text  # the synthetic test days start in March
     assert "BTC and ETH only (Without SOL re-run)" in text and "SOL's share" in text
     assert "**Registered rule's reading:** " in text
