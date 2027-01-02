@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib
 import math
+import os
+import time
 
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
@@ -503,6 +505,7 @@ def feed_legs(engine: BacktestEngine, legs: list[Leg]) -> None:
     """Run the engine over every leg's bars. Fed in slices so memory stays at one slice of engine bars however long
     the run: five years of minutes at once is about 2.6 million bar objects. Streaming gives the same result. Each
     slice covers the same span of time for every leg, so the engine never goes back in time between slices."""
+    started = time.monotonic()
     if len(legs) == 1:
         leg = legs[0]
         for i in range(0, len(leg.feed), CHUNK_BARS):
@@ -520,6 +523,16 @@ def feed_legs(engine: BacktestEngine, legs: list[Leg]) -> None:
             engine.run(streaming=True)
             engine.clear_data()
     engine.end()
+    if os.environ.get("SLEEVE_PASS_TIMES") == "1":  # a detached study (study.yml detach): each pass's time, no figures
+        _PASSES[0] += 1
+        fed = [leg.feed.index for leg in legs if len(leg.feed)] or [pd.DatetimeIndex([pd.Timestamp(0, tz="UTC")])]
+        first, last = min(i[0] for i in fed), max(i[-1] for i in fed)
+        print(f"pass {_PASSES[0]}: {'+'.join(pair_of(leg.instrument) for leg in legs)} {first:%Y-%m-%d} to "
+              f"{last:%Y-%m-%d}, {sum(len(leg.feed) for leg in legs):,} bars, {time.monotonic() - started:,.0f}s",
+              flush=True)
+
+
+_PASSES = [0]  # engine passes so far in this process (feed_legs, SLEEVE_PASS_TIMES)
 
 
 def leg_result(engine: BacktestEngine, leg: Leg) -> BacktestResult:

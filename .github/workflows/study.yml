@@ -42,6 +42,11 @@ on:
         type: boolean
         required: false
         default: false
+      detach:
+        description: Leave the list running on the server after this job ends (a run longer than its 6 hours); each engine pass logs its time
+        type: boolean
+        required: false
+        default: false
       configs_from:
         description: Research configs from main at this commit (main), or the deployed image's (image)
         type: choice
@@ -152,6 +157,7 @@ jobs:
           DRY: ${{ inputs.count_signals && '--count-signals' || (inputs.dry_run && '--dry-run' || '') }}
           FROM: ${{ inputs.configs_from }}
           SHA: ${{ github.sha }}
+          DETACH: ${{ inputs.detach && 'true' || 'false' }}
         run: |
           MOUNTS= TRIES=
           if [ "$FROM" = main ]; then
@@ -161,5 +167,17 @@ jobs:
           else
             echo "research configs from the deployed image"
           fi
-          ssh -i ~/.ssh/id_deploy -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "$USER_AT@$HOST" \
-            "cd /opt/sleeve-fund && sudo docker compose run --rm -T --no-deps --name study-$RUN_ID $MOUNTS dashboard python -u -m sleeve_fund.research.rescore configs/studies/$LIST $ROWS --venue $VENUE --pair $PAIR $DRY $TRIES"
+          RUN="python -u -m sleeve_fund.research.rescore configs/studies/$LIST $ROWS --venue $VENUE --pair $PAIR $DRY $TRIES"
+          if [ "$DETACH" = true ]; then
+            # Opt-in (HoE 22 Dec): the container is started and left running, so a list longer than this job's 6 hours
+            # finishes; its sheet lands as usual. Every other study waits for it ("Refuse to stack"). Each engine pass
+            # prints its time (SLEEVE_PASS_TIMES), read with docker logs on the server.
+            ssh -i ~/.ssh/id_deploy -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "$USER_AT@$HOST" \
+              "cd /opt/sleeve-fund && sudo docker compose run -d --rm -T --no-deps -e SLEEVE_PASS_TIMES=1 --name study-$RUN_ID $MOUNTS dashboard $RUN"
+            echo "left running on the server as study-$RUN_ID"
+            echo "check it with the study-admin workflow (action: check); its log: sudo docker logs study-$RUN_ID"
+            echo "it holds every other study list until it ends; stopping it early is study-admin stop (run id $RUN_ID), the PM's word"
+          else
+            ssh -i ~/.ssh/id_deploy -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "$USER_AT@$HOST" \
+              "cd /opt/sleeve-fund && sudo docker compose run --rm -T --no-deps --name study-$RUN_ID $MOUNTS dashboard $RUN"
+          fi
